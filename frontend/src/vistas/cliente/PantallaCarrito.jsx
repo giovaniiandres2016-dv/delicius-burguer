@@ -208,7 +208,7 @@ export default function PantallaCarrito({
 
       {/* FOOTER / MARCA DE AGUA */}
       <footer className="text-center text-xs text-neutral-500 py-4 mt-auto">
-        Sistema Operado por <span className="font-semibold text-neutral-400">Vertizze</span> © 2026[cite: 16]
+        Sistema Operado por <span className="font-semibold text-neutral-400">Vertizze</span> © 2026
       </footer>
 
     </div>
