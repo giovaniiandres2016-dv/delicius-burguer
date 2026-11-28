@@ -50,10 +50,32 @@ function detectarCambiosEnOrden(ordenAnterior, ordenNueva) {
   const itemsPrev = parsearItemsSeguros(ordenAnterior?.items);
   const itemsNext = parsearItemsSeguros(ordenNueva?.items);
 
-  const mapaPrev = new Map();
+  // Mapa por clave para detectar ítems modificados
+  const mapaPrevPorClave = new Map();
+  // Mapa por firma (nombre + nota) para distinguir un artículo eliminado de uno agregado
+  const mapaPrevPorFirma = new Map();
+
   itemsPrev.forEach((it, idx) => {
     const norm = normalizarItemParaComparar(it, idx);
-    mapaPrev.set(norm.clave, norm);
+    mapaPrevPorClave.set(norm.clave, norm);
+
+    const firma = `${norm.nombre.toLowerCase()}||${norm.observacion.toLowerCase()}`;
+    mapaPrevPorFirma.set(firma, (mapaPrevPorFirma.get(firma) || 0) + norm.cantidad);
+  });
+
+  const mapaNextPorFirma = new Map();
+  itemsNext.forEach((it, idx) => {
+    const norm = normalizarItemParaComparar(it, idx);
+    const firma = `${norm.nombre.toLowerCase()}||${norm.observacion.toLowerCase()}`;
+    mapaNextPorFirma.set(firma, (mapaNextPorFirma.get(firma) || 0) + norm.cantidad);
+  });
+
+  let huboEliminacion = false;
+  mapaPrevPorFirma.forEach((cantPrev, firma) => {
+    const cantNext = mapaNextPorFirma.get(firma) || 0;
+    if (cantNext < cantPrev) {
+      huboEliminacion = true;
+    }
   });
 
   const cambiosPorIndice = {};
@@ -61,7 +83,7 @@ function detectarCambiosEnOrden(ordenAnterior, ordenNueva) {
 
   itemsNext.forEach((it, idx) => {
     const norm = normalizarItemParaComparar(it, idx);
-    const prev = mapaPrev.get(norm.clave);
+    const prev = mapaPrevPorClave.get(norm.clave);
 
     if (!prev) {
       cambiosPorIndice[idx] = { esNuevo: true, cantidadCambio: false, notaCambio: false };
@@ -85,27 +107,15 @@ function detectarCambiosEnOrden(ordenAnterior, ordenNueva) {
     huboCambioEnItems = true;
   }
 
-  const camposRelevantes = [
-    'items',
-    'cliente_nombre',
-    'metodo_pago',
-    'estado_pago',
-    'tipo_servicio',
-    'mesa',
-    'numero_mesa',
-    'mesa_id',
-    'direccion',
-    'ubicacion_detalle',
-    'observaciones',
-    'nota'
-  ];
-
-  const huboCambioEnCabecera = camposRelevantes.some(
-    (campo) => JSON.stringify(ordenAnterior?.[campo] ?? null) !== JSON.stringify(ordenNueva?.[campo] ?? null)
+  // Solo notas/observaciones generales de la orden (NO método de pago, estado de pago, cliente, dirección, etc.)
+  const camposNotasGenerales = ['observaciones', 'nota'];
+  const huboCambioEnNotasGenerales = camposNotasGenerales.some(
+    (campo) =>
+      String(ordenAnterior?.[campo] ?? '').trim() !== String(ordenNueva?.[campo] ?? '').trim()
   );
 
   return {
-    modificada: huboCambioEnItems || huboCambioEnCabecera,
+    modificada: huboCambioEnItems || huboEliminacion || huboCambioEnNotasGenerales,
     cambiosPorIndice,
     actualizadaEn: Date.now()
   };
@@ -396,9 +406,9 @@ export default function PantallaCocina() {
                     ...prev,
                     [payload.new.id]: diff
                   }));
+                  await reproducirAlertaSonora('modificada');
                 }
               }
-              await reproducirAlertaSonora('modificada');
             }
           }
 
@@ -627,95 +637,117 @@ export default function PantallaCocina() {
 
   return (
     <div className="min-h-screen bg-neutral-950 text-white p-2.5 sm:p-4 select-none flex flex-col justify-between">
-      {/* FACTURA / TICKET IGUAL AL MÓDULO DE ÓRDENES CON VALIDACIÓN DE PAGO */}
+{/* FACTURA / TICKET TÉRMICO POS (203 DPI) */}
       {ordenImprimiendo && (
-        <div className="hidden print:block fixed inset-0 bg-white text-black text-sm p-4 z-[9999] font-mono">
-          <div
-            className="absolute inset-0 z-0 pointer-events-none"
-            style={{
-              backgroundImage: "url('/logo.png')",
-              backgroundSize: '60px',
-              backgroundRepeat: 'repeat',
-              backgroundPosition: 'center',
-              opacity: 0.08,
-              WebkitPrintColorAdjust: 'exact',
-              printColorAdjust: 'exact'
-            }}
-          ></div>
+        <div className="hidden print:block w-full bg-white text-black font-mono text-[11px] leading-[1.25]">
+          <style>{`
+            @media print {
+              @page {
+                size: 80mm auto;
+                margin: 0mm;
+              }
+              html, body {
+                margin: 0 !important;
+                padding: 0 !important;
+                height: auto !important;
+                overflow: hidden !important;
+              }
+              body * {
+                visibility: hidden;
+              }
+              .ticket-pos-impresion,
+              .ticket-pos-impresion * {
+                visibility: visible;
+              }
+              .ticket-pos-impresion {
+                position: static !important;
+                width: 100% !important;
+                max-width: 74mm !important;
+                margin: 0 auto !important;
+                padding: 1mm 0 !important;
+                background: #ffffff !important;
+                color: #000000 !important;
+                page-break-after: avoid !important;
+                break-after: avoid !important;
+              }
+            }
+          `}</style>
 
-          <div className="relative z-10 max-w-[80mm] mx-auto">
-            <div className="text-center mb-4">
-              <img src="/logo.png" alt="Logo" className="w-20 h-20 mx-auto mb-2 object-contain" />
-              <h1 className="text-xl font-black uppercase">Delicius Burguers</h1>
-              <p className="text-xs font-bold">NIT: 1099543892</p>
-              <p className="text-xs mt-1">Orden #{ordenImprimiendo.numero_orden || ordenImprimiendo.id}</p>
-              <p className="text-xs">{new Date().toLocaleString()}</p>
+          <div className="ticket-pos-impresion w-full max-w-[74mm] mx-auto text-black">
+            <div className="text-center pb-1.5 mb-1.5 border-b border-dashed border-black">
+              <img
+                src="/logo.png"
+                alt="Logo"
+                className="w-11 h-11 mx-auto mb-1 object-contain grayscale contrast-200"
+              />
+              <h1 className="text-sm font-black uppercase tracking-tight">Delicius Burguers</h1>
+              <p className="text-[10px] font-bold">NIT: 1099543892</p>
+              <p className="text-[10px]">
+                Orden #{ordenImprimiendo.numero_orden || ordenImprimiendo.id}
+              </p>
+              <p className="text-[9px]">{new Date().toLocaleString()}</p>
             </div>
 
             {ordenEstaPagada ? (
-              <div
-                className="border-[2px] font-black text-center py-1.5 mb-4 text-sm uppercase"
-                style={{
-                  color: '#15803d',
-                  borderColor: '#15803d',
-                  WebkitPrintColorAdjust: 'exact',
-                  printColorAdjust: 'exact'
-                }}
-              >
+              <div className="border-2 border-black font-black text-center py-1 px-1 mb-1.5 text-[11px] uppercase">
                 ESTADO DE PAGO: PAGADO
-                <span className="block text-[11px] mt-0.5">
+                <span className="block text-[9px] font-bold">
                   Método: {ordenImprimiendo.metodo_pago || 'No especificado'}
                 </span>
               </div>
             ) : (
-              <div
-                className="border-[3px] font-black text-center py-2 mb-4 text-lg uppercase"
-                style={{
-                  color: '#dc2626',
-                  borderColor: '#dc2626',
-                  WebkitPrintColorAdjust: 'exact',
-                  printColorAdjust: 'exact'
-                }}
-              >
+              <div className="border-2 border-black font-black text-center py-1 px-1 mb-1.5 text-[11px] uppercase">
                 ¡ATENCIÓN: NO PAGADO!
-                <span className="block text-xs mt-1">Cobrar antes de entregar</span>
+                <span className="block text-[9px] font-bold">
+                  Cobrar antes de entregar
+                </span>
               </div>
             )}
 
-            <div className="mb-4 border-b border-black border-dashed pb-3">
-              <p><strong>Cliente:</strong> {ordenImprimiendo.cliente_nombre || 'General'}</p>
-              <p><strong>Servicio:</strong> {ordenImprimiendo.tipo_servicio || 'Local'}</p>
-
+            <div className="mb-1.5 pb-1.5 border-b border-dashed border-black text-[10px] space-y-0.5">
+              <p className="break-words">
+                <strong>Cliente:</strong> {ordenImprimiendo.cliente_nombre || 'General'}
+              </p>
+              <p>
+                <strong>Servicio:</strong> {ordenImprimiendo.tipo_servicio || 'Local'}
+              </p>
               {esDomicilioImpresion && (
                 <>
-                  <p><strong>Dirección:</strong> {ordenImprimiendo.direccion || ordenImprimiendo.ubicacion_detalle || 'N/A'}</p>
-                  <p className="text-xs mt-1"><strong>Costo Domicilio:</strong> ${costoDomicilioImpresion.toLocaleString()}</p>
+                  <p className="break-words">
+                    <strong>Dirección:</strong>{' '}
+                    {ordenImprimiendo.direccion || ordenImprimiendo.ubicacion_detalle || 'N/A'}
+                  </p>
+                  <p>
+                    <strong>Costo Domicilio:</strong> ${costoDomicilioImpresion.toLocaleString()}
+                  </p>
                 </>
               )}
             </div>
 
-            <div className="mb-4 border-b border-black border-dashed pb-3">
-              <table className="w-full text-left text-xs">
+            <div className="mb-1.5 pb-1.5 border-b border-dashed border-black">
+              <table className="w-full text-left text-[10px] border-collapse">
                 <thead>
                   <tr className="border-b border-black">
-                    <th className="pb-1 w-8">Cant</th>
-                    <th className="pb-1">Detalle (Cat / Producto)</th>
-                    <th className="pb-1 text-right">Precio</th>
+                    <th className="py-0.5 pr-1 w-8">Cant</th>
+                    <th className="py-0.5">Producto</th>
+                    <th className="py-0.5 text-right">Precio</th>
                   </tr>
                 </thead>
-                <tbody className="pt-1" style={{ display: 'table-row-group' }}>
+                <tbody>
                   {parsearItemsSeguros(ordenImprimiendo.items).map((item, index) => (
-                    <tr key={index}>
-                      <td className="align-top pt-2 pr-1 font-bold">{item?.cantidad || 1}x</td>
-                      <td className="align-top pt-2">
-                        <span className="font-bold">{item?.nombre || item?.titulo || item?.producto || 'Artículo'}</span>
+                    <tr key={index} className="align-top">
+                      <td className="py-0.5 pr-1 font-bold">{item?.cantidad || 1}x</td>
+                      <td className="py-0.5 pr-1 break-words">
+                        <span className="font-bold">
+                          {item?.nombre || item?.titulo || item?.producto || 'Artículo'}
+                        </span>
                         {(item?.observacion || item?.nota) && (
-                          <div className="text-[10px] italic text-gray-700">
-                            - Nota: {item?.observacion || item?.nota}
+                          <div className="text-[9px] font-bold">
+                            * Nota: {item?.observacion || item?.nota}
                           </div>
                         )}
                       </td>
-                      <td className="align-top pt-2 text-right whitespace-nowrap">
+                      <td className="py-0.5 text-right whitespace-nowrap font-semibold">
                         ${Number(item?.precio || 0).toLocaleString()}
                       </td>
                     </tr>
@@ -724,17 +756,17 @@ export default function PantallaCocina() {
               </table>
             </div>
 
-            <div className="mb-6 text-right">
-              <p className="text-2xl font-black mt-1">
+            <div className="mb-1.5 text-right border-b border-dashed border-black pb-1.5">
+              <p className="text-sm font-black">
                 TOTAL: $ {totalImpresion.toLocaleString()}
               </p>
             </div>
 
-            <div className="text-center mt-4">
+            <div className="text-center text-[10px] space-y-0.5">
               <p className="font-bold">¡Gracias por elegirnos!</p>
-              <p className="text-xs mt-2">Pide por WhatsApp:</p>
-              <p className="text-base font-black">316 294 2033</p>
-              <p className="text-[10px] text-gray-400 mt-6 opacity-60 italic">Desarrollado por Vértizze</p>
+              <p className="text-[9px]">Pide por WhatsApp:</p>
+              <p className="text-xs font-black">316 294 2033</p>
+              <p className="text-[8px] pt-1">Desarrollado por Vértizze</p>
             </div>
           </div>
         </div>
