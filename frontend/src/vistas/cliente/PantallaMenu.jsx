@@ -77,19 +77,41 @@ export default function PantallaMenu({ modoPedido, alVolverInicio, alIrAlCarrito
           return producto.en_promocion || producto.enPromocion || catProducto === 'promociones';
         });
 
-        const categoriasUnicas = Array.from(new Set(listaProductos.map(p => p.categoria).filter(Boolean)));
-        
+        const listaConOrden = listaProductos.map((prod, idx) => ({
+          ...prod,
+          _ordenRegistro: Number(prod.id) || (idx + 1)
+        }));
+
+        const categoriasUnicas = Array.from(
+          new Set(listaConOrden.map(p => p.categoria).filter(Boolean))
+        );
+
+        const esCategoriaHamburguesa = (catTexto) => {
+          const limpia = String(catTexto || '').toLowerCase().trim();
+          return limpia.includes('hamburguesa') || limpia.includes('burguer');
+        };
+
+        const otrasCategorias = categoriasUnicas
+          .filter(cat => cat.toLowerCase().trim() !== 'promociones')
+          .sort((a, b) => {
+            const esBurguerA = esCategoriaHamburguesa(a);
+            const esBurguerB = esCategoriaHamburguesa(b);
+            if (esBurguerA && !esBurguerB) return -1;
+            if (!esBurguerA && esBurguerB) return 1;
+            return String(a).localeCompare(String(b), 'es');
+          });
+
         const categoriasFormateadas = [
           { id: 'todos', nombre: 'Todo el Menú', icono: Sparkles },
           ...(hayPromociones ? [{ id: 'promociones', nombre: 'Promociones', icono: Flame }] : []),
-          ...categoriasUnicas
-            .filter(cat => cat.toLowerCase() !== 'promociones')
-            .map(cat => ({
-              id: cat.toLowerCase(),
-              nombre: capitalizarTexto(cat),
-              icono: UtensilsCrossed
-            }))
+          ...otrasCategorias.map(cat => ({
+            id: cat.toLowerCase(),
+            nombre: capitalizarTexto(cat),
+            icono: UtensilsCrossed
+          }))
         ];
+
+        setProductosMenu(listaConOrden);
 
         setCategoriasMenu(categoriasFormateadas);
       } catch (error) {
@@ -124,14 +146,41 @@ export default function PantallaMenu({ modoPedido, alVolverInicio, alIrAlCarrito
                              
     return coincideCategoria && coincideBusqueda;
   }).sort((a, b) => {
-    const catA = a.categoria ? a.categoria.toLowerCase() : '';
-    const catB = b.categoria ? b.categoria.toLowerCase() : '';
+    const catA = a.categoria ? a.categoria.toLowerCase().trim() : 'sin-categoria';
+    const catB = b.categoria ? b.categoria.toLowerCase().trim() : 'sin-categoria';
+
+    const esBurguerA = catA.includes('hamburguesa') || catA.includes('burguer');
+    const esBurguerB = catB.includes('hamburguesa') || catB.includes('burguer');
+
+    // 1. En "Todo el Menú", las hamburguesas van primero que todo
+    if (categoriaActiva === 'todos') {
+      if (esBurguerA && !esBurguerB) return -1;
+      if (!esBurguerA && esBurguerB) return 1;
+    }
+
     const esPromoA = a.en_promocion || a.enPromocion || catA === 'promociones';
     const esPromoB = b.en_promocion || b.enPromocion || catB === 'promociones';
 
-    if (esPromoA && !esPromoB) return -1;
-    if (!esPromoA && esPromoB) return 1;
-    return 0;
+    if (categoriaActiva === 'todos') {
+      if (esPromoA && !esPromoB) return -1;
+      if (!esPromoA && esPromoB) return 1;
+    }
+
+    // 2. Respetar el orden de categorías definido en categoriasMenu
+    if (catA !== catB) {
+      const idxCatA = categoriasMenu.findIndex(c => c.id === catA);
+      const idxCatB = categoriasMenu.findIndex(c => c.id === catB);
+
+      if (idxCatA !== -1 && idxCatB !== -1) {
+        return idxCatA - idxCatB;
+      }
+      return catA.localeCompare(catB, 'es');
+    }
+
+    // 3. Dentro de la misma categoría, mantener el orden de registro
+    const ordenA = a._ordenRegistro ?? Number(a.id) ?? 0;
+    const ordenB = b._ordenRegistro ?? Number(b.id) ?? 0;
+    return ordenA - ordenB;
   });
 
   const cantidadTotalItems = carrito.reduce((acc, item) => acc + item.cantidad, 0);

@@ -21,6 +21,16 @@ export default function DashboardGeneral({ rolInicial = 'administrador', onCerra
   const [rolUsuario, setRolUsuario] = useState(rolEfectivo);
   const [vistaActual, setVistaActual] = useState(rolEfectivo === 'colaborador' ? 'ordenes' : 'resumen');
 
+  // Estado para notificaciones Toast personalizadas
+const [notificacion, setNotificacion] = useState(null);
+
+const mostrarNotificacion = (mensaje, tipo = 'exito') => {
+  setNotificacion({ mensaje, tipo });
+  setTimeout(() => {
+    setNotificacion(null);
+  }, 3500); // Se oculta sola a los 3.5 segundos
+};
+
   // Fecha actual por defecto en formato YYYY-MM-DD
   const fechaHoyStr = new Date().toISOString().split('T')[0];
 
@@ -562,6 +572,42 @@ const cambiarRol = (nuevoRol) => {
     }
   };
   
+  // Intercepta todos los alert() del archivo y los manda al Toast
+  useEffect(() => {
+    const alertOriginal = window.alert;
+
+    window.alert = (mensaje) => {
+      const texto = String(mensaje ?? '');
+      const lower = texto.toLowerCase();
+
+      let tipo = 'exito';
+      if (
+        lower.includes('error') ||
+        lower.includes('denegado') ||
+        lower.includes('no se pudo') ||
+        lower.includes('no puede') ||
+        lower.includes('bloqueada') ||
+        lower.includes('bloqueado') ||
+        lower.includes('no se pueden')
+      ) {
+        tipo = 'error';
+      } else if (
+        lower.includes('no hay') ||
+        lower.includes('obligatorios') ||
+        lower.includes('al menos') ||
+        lower.includes('completa') ||
+        lower.includes('debe tener')
+      ) {
+        tipo = 'advertencia';
+      }
+
+      mostrarNotificacion(texto, tipo);
+    };
+
+    return () => {
+      window.alert = alertOriginal;
+    };
+  }, []);
 
   // Cargar datos iniciales y configurar canales en Tiempo Real
 useEffect(() => {
@@ -1625,7 +1671,7 @@ const exportarOrdenesFiltradasACSV = (ordenesFiltradas) => {
     setTimeout(() => { window.print(); }, 200);
   };
 
-  // Función auxiliar para calcular el costo del domicilio según la zona
+// Función auxiliar para calcular el costo del domicilio según la zona
 const calcularCostoDomicilio = (o) => {
   const tipoServicio = (o.tipo_servicio || '').toLowerCase();
   if (tipoServicio.includes('domicilio')) {
@@ -1639,6 +1685,13 @@ const calcularCostoDomicilio = (o) => {
     return 5000; // Valor por defecto si no coincide con ninguna zona registrada
   }
   return 0;
+};
+
+// Total real de la orden para el negocio (subtotal + domicilio si aplica)
+const calcularTotalOrdenConDomicilio = (o) => {
+  const subtotalBase = Number(o?.subtotal ?? o?.total ?? 0);
+  const costoDom = calcularCostoDomicilio(o);
+  return subtotalBase + costoDom;
 };
 
 // Funciones CRUD para Zonas y Precios
@@ -1726,18 +1779,18 @@ const eliminarZonaCobertura = async (id) => {
             const estadoOp = o.estado ? o.estado.toLowerCase() : '';
             return esPagado && (estadoOp === 'listo' || estadoOp === 'entregado');
           })
-          .reduce((acc, curr) => acc + Number(curr.subtotal || 0), 0);
+          .reduce((acc, curr) => acc + calcularTotalOrdenConDomicilio(curr), 0);
 
         const totalOrdenes = ordenesFiltradas.length;
         const ticketPromedio = totalOrdenes > 0 ? ventasTotales / totalOrdenes : 0;
 
         const totalEfectivo = ordenesFiltradas
           .filter(o => o.estado_pago?.toLowerCase() === 'pagado' && o.metodo_pago?.toLowerCase().includes('efectivo'))
-          .reduce((acc, curr) => acc + Number(curr.subtotal || 0), 0);
+          .reduce((acc, curr) => acc + calcularTotalOrdenConDomicilio(curr), 0);
 
         const totalDigital = ordenesFiltradas
           .filter(o => o.estado_pago?.toLowerCase() === 'pagado' && (!o.metodo_pago || !o.metodo_pago.toLowerCase().includes('efectivo')))
-          .reduce((acc, curr) => acc + Number(curr.subtotal || 0), 0);
+          .reduce((acc, curr) => acc + calcularTotalOrdenConDomicilio(curr), 0);
 
         const totalClientesUnicos = new Set(ordenesFiltradas.map(o => o.cliente_nombre)).size;
 
@@ -2617,7 +2670,7 @@ const eliminarZonaCobertura = async (id) => {
                                     ).toLowerCase().trim();
                                     const esDomi = servicioTexto.includes('domicilio');
 
-                                    // 2. Solo órdenes en estado Listo (que no estén entregadas ni canceladas)
+                                    // 2. Solo órdenes listas y no entregadas/canceladas
                                     const estadoLimpio = (o.estado || '').toLowerCase().trim();
                                     const estadoDomiLimpio = (o.estado_domicilio || '').toLowerCase().trim();
                                     const estaLista =
@@ -2626,12 +2679,11 @@ const eliminarZonaCobertura = async (id) => {
                                       estadoDomiLimpio !== 'entregado' &&
                                       estadoDomiLimpio !== 'cancelado';
 
-                                    // 3. No mostrar si ya está asignada a ESTE mismo domiciliario
-                                    const yaAsignadaAEste =
-                                      o.domiciliario_id !== null &&
-                                      o.domiciliario_id !== undefined &&
-                                      String(o.domiciliario_id).trim() !== '' &&
-                                      Number(o.domiciliario_id) === Number(domi.id);
+                                    // 3. Solo mostrar si NO tiene ningún domiciliario asignado aún
+                                    const sinAsignar =
+                                      o.domiciliario_id === null ||
+                                      o.domiciliario_id === undefined ||
+                                      String(o.domiciliario_id).trim() === '';
 
                                     const termino = (busquedaOrdenDomi[domi.id] || '').toLowerCase().trim();
                                     const coincideBusq =
@@ -2640,7 +2692,7 @@ const eliminarZonaCobertura = async (id) => {
                                       String(o.id || '').toLowerCase().includes(termino) ||
                                       (o.cliente_nombre || '').toLowerCase().includes(termino);
 
-                                    return esDomi && estaLista && noEntregada && !yaAsignadaAEste && coincideBusq;
+                                    return esDomi && estaLista && noEntregada && sinAsignar && coincideBusq;
                                   })
                                   .sort((a, b) => Number(b.id) - Number(a.id))
                                   .map(ord => {
@@ -2970,32 +3022,8 @@ const eliminarZonaCobertura = async (id) => {
         };
 
         // Función para calcular el total incluyendo la tarifa de domicilio según la zona
-        const calcularTotalConDomicilio = (o) => {
-          const subtotalBase = Number(o.subtotal || o.total || 0);
-          const tipoServicio = (o.tipo_servicio || '').toLowerCase();
-          
-          // Si es Domicilio, evaluamos si la ubicación contiene la zona para sumarle el costo correspondiente
-          if (tipoServicio.includes('domicilio')) {
-            const ubicacion = (o.ubicacion_detalle || o.direccion || '').toLowerCase();
-            
-            // Tarifas estándar guardadas en tu base de datos / sistema
-            if (ubicacion.includes('sabaneta') || ubicacion.includes('envigado')) {
-              return subtotalBase + 8000;
-            } else if (ubicacion.includes('poblado')) {
-              return subtotalBase + 7000;
-            } else if (ubicacion.includes('laureles')) {
-              return subtotalBase + 6000;
-            } else if (ubicacion.includes('bello')) {
-              return subtotalBase + 5000;
-            } else if (ubicacion.includes('centro')) {
-              return subtotalBase + 4000;
-            } else {
-              // Tarifa por defecto para domicilio genérico si no especifica zona exacta
-              return subtotalBase + 5000;
-            }
-          }
-          return subtotalBase;
-        };
+     // Calcula el total usando el helper centralizado (subtotal + costo de domicilio del negocio)
+        const calcularTotalConDomicilio = (o) => calcularTotalOrdenConDomicilio(o);
 
         return (
           <div className="space-y-3 max-w-full overflow-hidden">
@@ -3279,7 +3307,12 @@ const eliminarZonaCobertura = async (id) => {
       }
 
       case 'contabilidad': {
-        const hoyContabilidad = obtenerFechaLocalStr();
+        const totalOrdenConDomicilio = (o) => {
+          const subtotalBase = Number(o?.subtotal ?? o?.total ?? 0);
+          const costoDom = typeof calcularCostoDomicilio === 'function' ? Number(calcularCostoDomicilio(o) || 0) : 0;
+          return subtotalBase + costoDom;
+        };
+
         const ordenesFiltradas = ordenes.filter(o => {
           if (esOrdenCancelada(o)) return false;
           if (!fechaInicio || !fechaFin) return true;
@@ -3289,7 +3322,7 @@ const eliminarZonaCobertura = async (id) => {
 
         const totalVentasPeriodo = ordenesFiltradas
           .filter(o => (o.estado_pago || '').toLowerCase().trim() === 'pagado')
-          .reduce((acc, curr) => acc + Number(curr.subtotal || 0), 0);
+          .reduce((acc, curr) => acc + totalOrdenConDomicilio(curr), 0);
         
         const totalOrdenesPeriodo = ordenesFiltradas.length;
 
@@ -3300,11 +3333,12 @@ const eliminarZonaCobertura = async (id) => {
           }
           acc[fecha].cantidadPedidos += 1;
           if ((curr.estado_pago || '').toLowerCase().trim() === 'pagado') {
-            acc[fecha].totalVentas += Number(curr.subtotal || 0);
+            const montoReal = totalOrdenConDomicilio(curr);
+            acc[fecha].totalVentas += montoReal;
             if (curr.metodo_pago && curr.metodo_pago.toLowerCase().includes('efectivo')) {
-              acc[fecha].efectivo += Number(curr.subtotal || 0);
+              acc[fecha].efectivo += montoReal;
             } else {
-              acc[fecha].digital += Number(curr.subtotal || 0);
+              acc[fecha].digital += montoReal;
             }
           }
           return acc;
@@ -3313,7 +3347,7 @@ const eliminarZonaCobertura = async (id) => {
         const listaDiasAgrupados = Object.values(agrupadoPorDia).sort((a, b) => b.fecha.localeCompare(a.fecha));
 
         const filtrarHoyContabilidad = () => {
-          const hoyStr = new Date().toISOString().split('T')[0];
+          const hoyStr = obtenerFechaLocalStr();
           setFechaInicio(hoyStr);
           setFechaFin(hoyStr);
         };
@@ -3372,8 +3406,8 @@ const eliminarZonaCobertura = async (id) => {
                 <div className="absolute top-0 inset-x-0 h-1 bg-emerald-500"></div>
                 <div>
                   <span className="text-[10px] text-neutral-400 font-bold uppercase tracking-wider">Estado de Caja Hoy</span>
-                  <p className={`text-base font-black mt-1 ${estadoCajaCerrada ? 'text-emerald-400' : 'text-amber-400'}`}>
-                    {estadoCajaCerrada ? '🔒 Caja Cerrada' : '🔓 Caja Abierta'}
+                  <p className={`text-base font-black mt-1 ${estadoCajaCerrada ? 'text-fuchsia-400' : 'text-emerald-300'}`}>
+                    {estadoCajaCerrada ? 'Caja Cerrada' : 'Caja Abierta'}
                   </p>
                 </div>
                 <button 
@@ -3382,13 +3416,11 @@ const eliminarZonaCobertura = async (id) => {
                   disabled={estadoCajaCerrada}
                   className="mt-2 w-full py-2 bg-amber-500 hover:bg-amber-400 text-neutral-950 font-black rounded-xl text-xs transition-all cursor-pointer disabled:opacity-50 shadow-lg shadow-amber-500/20 flex items-center justify-center gap-1.5"
                 >
-                  <Key className="w-3.5 h-3.5" />
                   {estadoCajaCerrada ? 'Caja Cerrada Hoy' : 'Cerrar Caja de Hoy'}
                 </button>
               </div>
             </div>
 
-            {/* PANEL EXCLUSIVO DE ADMINISTRADOR: GESTIÓN DE CÓDIGOS DE UN SOLO USO */}
             {rolUsuario === 'administrador' && (
               <div className="bg-neutral-900 border border-amber-500/30 rounded-xl p-3.5 space-y-3 shadow-lg">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-neutral-800 pb-2.5">
@@ -3478,7 +3510,6 @@ const eliminarZonaCobertura = async (id) => {
               </div>
             </div>
 
-            {/* MODAL SEGURO DE AUTORIZACIÓN POR PIN DINÁMICO */}
             {modalPinAbierto && (
               <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4 overflow-y-auto">
                 <div className="bg-neutral-900 border border-neutral-800 rounded-3xl max-w-sm w-full p-5 space-y-4 shadow-2xl relative">
@@ -3699,7 +3730,7 @@ case 'menu': {
   };
 
   return (
-    <div className="min-h-screen bg-neutral-950 text-white flex flex-col font-sans select-none">
+    <div className="h-screen overflow-hidden bg-neutral-950 text-white flex flex-col font-sans select-none">
       {cargandoInicial && (
         <div className="fixed inset-0 bg-neutral-950 z-50 flex flex-col items-center justify-center space-y-3">
           <div className="w-10 h-10 border-4 border-amber-500 border-t-transparent rounded-full animate-spin"></div>
@@ -3707,89 +3738,202 @@ case 'menu': {
         </div>
       )}
 
+    {notificacion && (
+        <div
+          className={`fixed bottom-5 right-5 z-[100] flex items-center gap-3 px-4 py-3 rounded-2xl bg-neutral-900 border shadow-2xl transition-all duration-300 max-w-sm ${
+            notificacion.tipo === 'error'
+              ? 'border-red-500/40 text-red-400'
+              : notificacion.tipo === 'advertencia'
+              ? 'border-amber-500/40 text-amber-400'
+              : 'border-emerald-500/40 text-emerald-400'
+          }`}
+        >
+          {notificacion.tipo === 'error' ? (
+            <AlertCircle className="w-5 h-5 shrink-0 text-red-500" />
+          ) : (
+            <CheckCircle2
+              className={`w-5 h-5 shrink-0 ${
+                notificacion.tipo === 'advertencia' ? 'text-amber-400' : 'text-emerald-400'
+              }`}
+            />
+          )}
+          <p className="text-xs font-bold text-white leading-snug">{notificacion.mensaje}</p>
+          <button
+            onClick={() => setNotificacion(null)}
+            className="ml-2 text-neutral-500 hover:text-white cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+      
+
       {/* TICKET DE IMPRESIÓN - DELICIUS BURGUERS */}
       {ordenImprimiendo && (
-        <div className="hidden print:block fixed inset-0 bg-white text-black text-sm p-4 z-[9999] font-mono">
-          
-          {/* MARCA DE AGUA (Múltiples logos semi-transparentes de fondo) */}
-          <div 
-            className="absolute inset-0 z-0 pointer-events-none"
-            style={{
-              backgroundImage: "url('/logo.png')",
-              backgroundSize: "60px", /* Tamaño de la miniatura */
-              backgroundRepeat: "repeat",
-              backgroundPosition: "center",
-              opacity: 0.08, /* Muy transparente para no estorbar el texto */
-              WebkitPrintColorAdjust: "exact",
-              printColorAdjust: "exact"
-            }}
-          ></div>
+        <div className="ticket-pos-root">
+          <style>{`
+            .ticket-pos-root {
+              display: none;
+            }
+            @media print {
+              @page {
+                size: 76mm auto;
+                margin: 0mm;
+              }
+              html, body {
+                width: 76mm !important;
+                max-width: 76mm !important;
+                margin: 0 !important;
+                padding: 0 !important;
+                background: #ffffff !important;
+                color: #111111 !important;
+              }
+              body > :not(.ticket-pos-root) {
+                visibility: hidden !important;
+              }
+              .ticket-pos-root,
+              .ticket-pos-root * {
+                visibility: visible !important;
+              }
+              .ticket-pos-root {
+                display: block !important;
+                position: absolute !important;
+                top: 0 !important;
+                left: 0 !important;
+                width: 76mm !important;
+                max-width: 76mm !important;
+                margin: 0 !important;
+                padding: 0 !important;
+                background: #ffffff !important;
+                color: #111111 !important;
+                z-index: 99999 !important;
+              }
+              .ticket-pos-impresion-admin {
+                width: 72mm !important;
+                max-width: 72mm !important;
+                margin: 0 auto !important;
+                padding: 2mm 0 2mm 0 !important;
+                background: #ffffff !important;
+                color: #111111 !important;
+                font-family: 'Courier New', Courier, monospace !important;
+                font-size: 11px !important;
+                line-height: 1.35 !important;
+              }
+            }
+          `}</style>
 
-          <div className="relative z-10 max-w-[80mm] mx-auto">
-            {/* ENCABEZADO Y LOGO PRINCIPAL */}
-            <div className="text-center mb-4">
-              <img src="/logo.png" alt="Logo" className="w-20 h-20 mx-auto mb-2 object-contain" />
-              <h1 className="text-xl font-black uppercase">Delicius Burguers</h1>
-              <p className="text-xs font-bold">NIT: 1099543892</p>
-              <p className="text-xs mt-1">Orden #{ordenImprimiendo.numero_orden || ordenImprimiendo.id}</p>
-              <p className="text-xs">{new Date().toLocaleString()}</p>
+          <div className="ticket-pos-impresion-admin">
+            {/* ENCABEZADO */}
+            <div className="text-center pb-2 mb-2 border-b border-dashed border-neutral-500">
+              <img
+                src="/logo.png"
+                alt="Delicius Burguers"
+                className="w-11 h-11 mx-auto mb-1.5 object-contain grayscale contrast-125"
+              />
+              <div className="text-[13px] font-black uppercase tracking-wider">
+                Delicius Burguers
+              </div>
+              <div className="text-[10px] text-neutral-700 font-semibold">
+                NIT: 1099543892
+              </div>
+              <div className="mt-1.5 flex items-center justify-between text-[10px] font-bold">
+                <span>Orden #{ordenImprimiendo.numero_orden || ordenImprimiendo.id}</span>
+                <span>{new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+              </div>
+              <div className="text-[9px] text-neutral-600 text-left">
+                {new Date().toLocaleDateString()}
+              </div>
             </div>
 
-            {/* ALERTA DE PAGO (Llamativa y forzando color rojo en la impresora) */}
-            {(!ordenImprimiendo.estado_pago || ordenImprimiendo.estado_pago.toLowerCase() !== 'pagado') && (
-              <div 
-                className="border-[3px] font-black text-center py-2 mb-4 text-lg uppercase" 
-                style={{ 
-                  color: '#dc2626', 
-                  borderColor: '#dc2626', 
-                  WebkitPrintColorAdjust: 'exact', 
-                  printColorAdjust: 'exact' 
-                }}
-              >
-                ¡ATENCIÓN: NO PAGADO!
-                <span className="block text-xs mt-1">Cobrar antes de entregar</span>
+            {/* ESTADO DE PAGO */}
+            {(!ordenImprimiendo.estado_pago || ordenImprimiendo.estado_pago.toLowerCase() !== 'pagado') ? (
+              <div className="my-2 py-1.5 px-2 border border-black rounded-sm text-center">
+                <div className="text-[11px] font-black uppercase tracking-wide">
+                  PENDIENTE DE PAGO
+                </div>
+                <div className="text-[9px] font-semibold uppercase tracking-wider">
+                  Cobrar antes de entregar
+                </div>
+              </div>
+            ) : (
+              <div className="my-2 py-1 px-2 border border-neutral-400 rounded-sm text-center text-[10px] font-bold uppercase tracking-wider">
+                Pagado • {ordenImprimiendo.metodo_pago || 'Confirmado'}
               </div>
             )}
 
-            {/* DATOS DEL CLIENTE Y DOMICILIO */}
-            <div className="mb-4 border-b border-black border-dashed pb-3">
-              <p><strong>Cliente:</strong> {ordenImprimiendo.cliente_nombre || 'General'}</p>
-              
-              {/* Si tiene domicilio, agrega dirección y costo */}
-              {ordenImprimiendo.tipo_servicio && ordenImprimiendo.tipo_servicio.toLowerCase().includes('domicilio') && (
-                <>
-                  <p><strong>Dirección:</strong> {ordenImprimiendo.direccion || ordenImprimiendo.ubicacion_detalle || 'N/A'}</p>
-                  <p className="text-xs mt-1"><strong>Costo Domicilio:</strong> ${calcularCostoDomicilio(ordenImprimiendo).toLocaleString()}</p>
-                </>
-              )}
+            {/* CLIENTE Y SERVICIO */}
+            <div className="py-1.5 mb-2 border-b border-dashed border-neutral-500 text-[10px] space-y-1">
+              <div className="flex justify-between gap-2">
+                <span className="font-bold text-neutral-700 shrink-0">Cliente:</span>
+                <span className="font-extrabold text-right break-words">
+                  {ordenImprimiendo.cliente_nombre || 'General'}
+                </span>
+              </div>
+
+              <div className="flex justify-between gap-2">
+                <span className="font-bold text-neutral-700 shrink-0">Servicio:</span>
+                <span className="font-bold text-right capitalize">
+                  {ordenImprimiendo.tipo_servicio || 'Local'}
+                </span>
+              </div>
+
+              {ordenImprimiendo.tipo_servicio &&
+                ordenImprimiendo.tipo_servicio.toLowerCase().includes('domicilio') && (
+                  <>
+                    <div className="pt-0.5">
+                      <div className="font-bold text-neutral-700">Dirección:</div>
+                      <div className="font-semibold break-words">
+                        {ordenImprimiendo.direccion || ordenImprimiendo.ubicacion_detalle || 'N/A'}
+                      </div>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="font-bold text-neutral-700">Domicilio:</span>
+                      <span className="font-bold">
+                        ${calcularCostoDomicilio(ordenImprimiendo).toLocaleString()}
+                      </span>
+                    </div>
+                  </>
+                )}
             </div>
 
-            {/* DETALLE DE PRODUCTOS */}
-            <div className="mb-4 border-b border-black border-dashed pb-3">
-              <table className="w-full text-left text-xs">
+            {/* PRODUCTOS */}
+            <div className="mb-2 pb-2 border-b border-dashed border-neutral-500">
+              <table className="w-full text-left border-collapse">
                 <thead>
-                  <tr className="border-b border-black">
-                    <th className="pb-1 w-8">Cant</th>
-                    <th className="pb-1">Detalle (Cat / Producto)</th>
-                    <th className="pb-1 text-right">Precio</th>
+                  <tr className="border-b border-black text-[9px] uppercase tracking-wider text-neutral-700">
+                    <th className="pb-1 pr-1 w-7">Cant</th>
+                    <th className="pb-1 pr-1">Producto</th>
+                    <th className="pb-1 text-right">Valor</th>
                   </tr>
                 </thead>
-                <tbody className="pt-1 block w-full" style={{ display: 'table-row-group' }}>
+                <tbody className="text-[10px]">
                   {(() => {
                     let items = ordenImprimiendo.items;
                     if (typeof items === 'string') {
-                      try { items = JSON.parse(items); } catch(e) { items = []; }
+                      try {
+                        items = JSON.parse(items);
+                      } catch (e) {
+                        items = [];
+                      }
                     }
                     if (!Array.isArray(items)) items = [];
-                    
+
                     return items.map((item, index) => (
-                      <tr key={index}>
-                        <td className="align-top pt-2 pr-1 font-bold">{item.cantidad || 1}x</td>
-                        <td className="align-top pt-2">
-                          <span className="font-bold">{item.nombre || item.producto}</span>
-                          {item.observacion && <div className="text-[10px] italic text-gray-700">- Nota: {item.observacion}</div>}
+                      <tr key={index} className="align-top break-inside-avoid">
+                        <td className="pt-1.5 pr-1 font-extrabold">
+                          {item.cantidad || 1}x
                         </td>
-                        <td className="align-top pt-2 text-right whitespace-nowrap">
+                        <td className="pt-1.5 pr-1 break-words">
+                          <div className="font-bold text-black">
+                            {item.nombre || item.producto}
+                          </div>
+                          {item.observacion && (
+                            <div className="text-[9px] text-neutral-700 mt-0.5 pl-1.5 border-l border-neutral-400">
+                              Nota: {item.observacion}
+                            </div>
+                          )}
+                        </td>
+                        <td className="pt-1.5 text-right whitespace-nowrap font-bold">
                           ${Number(item.precio || 0).toLocaleString()}
                         </td>
                       </tr>
@@ -3799,23 +3943,27 @@ case 'menu': {
               </table>
             </div>
 
-            {/* TOTAL A PAGAR (Suma total incluyendo domicilio) */}
-            <div className="mb-6 text-right">
-              <p className="text-2xl font-black mt-1">
-                TOTAL: $ 
+            {/* TOTAL */}
+            <div className="py-1.5 mb-2 border-b border-dashed border-neutral-500 flex items-baseline justify-between">
+              <span className="text-[11px] font-black uppercase tracking-wide">Total</span>
+              <span className="text-[15px] font-black tracking-tight">
+                $
                 {(
-                  Number(ordenImprimiendo.subtotal || 0) + 
-                  (ordenImprimiendo.tipo_servicio && ordenImprimiendo.tipo_servicio.toLowerCase().includes('domicilio') ? calcularCostoDomicilio(ordenImprimiendo) : 0)
+                  Number(ordenImprimiendo.subtotal || 0) +
+                  (ordenImprimiendo.tipo_servicio &&
+                  ordenImprimiendo.tipo_servicio.toLowerCase().includes('domicilio')
+                    ? calcularCostoDomicilio(ordenImprimiendo)
+                    : 0)
                 ).toLocaleString()}
-              </p>
+              </span>
             </div>
 
-            {/* FOOTER */}
-            <div className="text-center mt-4">
-              <p className="font-bold">¡Gracias por elegirnos!</p>
-              <p className="text-xs mt-2">Pide por WhatsApp:</p>
-              <p className="text-base font-black">316 294 2033</p>
-              <p className="text-[10px] text-gray-400 mt-6 opacity-60 italic">Desarrollado por Vértizze</p>
+            {/* PIE DE TICKET */}
+            <div className="text-center space-y-0.5 pt-0.5">
+              <div className="text-[10px] font-bold">¡Gracias por elegirnos!</div>
+              <div className="text-[9px] text-neutral-700">Pide por WhatsApp</div>
+              <div className="text-[12px] font-black tracking-wider">316 294 2033</div>
+              <div className="text-[8px] text-neutral-500 pt-1.5">Desarrollado por Vértizze</div>
             </div>
           </div>
         </div>
